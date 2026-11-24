@@ -20,20 +20,34 @@ void app_main() {
 
     printf("Test Serial Output Message\n");
 
+    TaskHandle_t led_handle = NULL;
+    xTaskCreate(led_task, "LED_TASK", LED_TASK_SIZE, NULL, LED_TASK_PRIORITY, &led_handle);
+
+    vTaskDelay(1000); // Temporary delay to wait for task init
+
+    led_set_green();
+    led_pattern_t led_pattern = LED_PATTERN_PULSING;
+    led_set_pattern(led_pattern);
+
     while(1) {
 
+        vTaskDelay(pdMS_TO_TICKS(5000));
 
-        printf("Test Message from blink\n");
+        led_set_red();
+        led_pattern = LED_PATTERN_PULSING;
+        led_set_pattern(led_pattern);
 
-        // Turn on Onboard LED
-       gpio_set_level(LED_GPIO, 1);
+        vTaskDelay(pdMS_TO_TICKS(5000));
 
-        vTaskDelay(pdMS_TO_TICKS(1000));
+        led_set_blue();
+        led_pattern = LED_PATTERN_FLASHING;
+        led_set_pattern(led_pattern);
 
-        // Turn off Onboard LED
-        gpio_set_level(LED_GPIO, 0);
+        vTaskDelay(pdMS_TO_TICKS(5000));
 
-        vTaskDelay(pdMS_TO_TICKS(1000));
+        led_set_green();
+        led_pattern = LED_PATTERN_STATIC;
+        led_set_pattern(led_pattern);
 
     }
 }

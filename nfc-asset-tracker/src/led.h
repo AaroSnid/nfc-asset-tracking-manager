@@ -11,6 +11,8 @@
 extern "C" {
 #endif
 
+#define LED_TASK_SIZE       3072
+#define LED_TASK_PRIORITY   2 
 
 typedef enum {
     LED_PATTERN_STATIC,     // Solid colour at full brightness

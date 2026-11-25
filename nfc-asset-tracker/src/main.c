@@ -3,6 +3,7 @@
 #include "freertos/task.h"
 
 #include "led.h"
+#include "mfrc522.h"
 
 #define LED_GPIO GPIO_NUM_2
 

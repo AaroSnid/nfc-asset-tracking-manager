@@ -14,9 +14,7 @@
 
 #define SPI_CLOCK_HZ    1000000     // Up to 10MHz is supported
 #define SPI_BUF_SIZE    32
-
-static spi_device_handle_t spi_handle;
-static TaskHandle_t rfid_task_handle = NULL;
+#define SPI_MAX_LEN     64
 
 typedef struct {
     QueueHandle_t queue;
@@ -27,17 +25,24 @@ typedef struct {
     char *name;
 } rfid_data_t;
 
-static int spi_transfer(uint8_t addr, uint8_t *data, uint8_t num_bytes, bool write, uint8_t *rx_buf) {
+static spi_device_handle_t spi_handle;
 
-    uint8_t tx_buf[num_bytes + 1];
-    tx_buf[0] = (addr << 1U) | ((write == true) ? 1U : 0U);
+// This task is the only one reading from spi
+uint8_t tx_buf[SPI_MAX_LEN];
+uint8_t rx_buf[SPI_MAX_LEN];
+
+static int spi_write_multi(uint8_t addr, uint8_t *buf, uint8_t num_bytes) {
+    if (!buf) return -1;
+    if (num_bytes > SPI_MAX_LEN) return -2;
+
+    tx_buf[0] = ((addr & 0x3F) << 1U);
 
     for (int i = 0; i < num_bytes; ++i) {
-        tx_buf[i + 1] = data[i];
+        tx_buf[i + 1] = buf[i];
     }
 
     spi_transaction_t spi_package = {
-        .length    = sizeof(tx_buf) * 8,
+        .length    = (num_bytes + 1) * 8,
         .tx_buffer = tx_buf,
         .rx_buffer = rx_buf,
     };
@@ -46,7 +51,93 @@ static int spi_transfer(uint8_t addr, uint8_t *data, uint8_t num_bytes, bool wri
     return 0;
 }
 
-static int rfid_set_config(void){
+static int spi_read_multi(uint8_t addr, uint8_t num_bytes) {
+    if (!buf) return -1;
+    if (num_bytes > SPI_MAX_LEN) return -2;
+
+    tx_buf[0] = (1U << 7) | ((addr & 0x3F) << 1U);
+
+    rx_buf[0] = 0U;
+    for (int i = 1; i < num_bytes; ++i) {
+        rx_buf[i] = 0U;
+        tx_buf[i] = 0U;
+    }
+
+    spi_transaction_t spi_package = {
+        .length    = (num_bytes + 1) * 8,
+        .tx_buffer = tx_buf,
+        .rx_buffer = rx_buf,
+    };
+
+    ESP_ERROR_CHECK(spi_device_polling_transmit(spi_handle, &spi_package));
+    return 0;
+}
+
+static int spi_read_reg(uint8_t addr, uint8_t *data) {
+    if (!data) return -1;
+
+    uint8_t reg_tx_buf[2] = {(1U << 7) | ((addr & 0x3F) << 1U), 0U};
+    uint8_t reg_rx_buf[2] = 0;
+
+    spi_transaction_t spi_package = {
+        .length    = 2 * 8,
+        .tx_buffer = reg_tx_buf,
+        .rx_buffer = reg_rx_buf,
+    };
+
+    ESP_ERROR_CHECK(spi_device_polling_transmit(spi_handle, &spi_package));
+    *data = reg_rx_buf[1];
+    return 0;
+}
+
+static int spi_write_reg(uint8_t addr, uint8_t data) {
+
+    uint8_t reg_tx_buf[2] = {((addr & 0x3F) << 1U), data};
+    uint8_t reg_rx_buf[2] = 0;
+
+    spi_transaction_t spi_package = {
+        .length    = 2 * 8,
+        .tx_buffer = reg_tx_buf,
+        .rx_buffer = reg_rx_buf,
+    };
+
+    ESP_ERROR_CHECK(spi_device_polling_transmit(spi_handle, &spi_package));
+    return 0;
+}
+
+static int spi_set_bitmask(uint8_t addr, uint8_t mask) {
+    uint8_t temp = 0U;
+    spi_read_reg(addr, &temp);
+    spi_write_reg(addr, temp | mask);
+    return 0;
+}
+
+static int spi_reset_bitmask(uint8_t addr, uint8_t mask) {
+    uint8_t temp = 0U;
+    spi_read_reg(addr, &temp);
+    spi_write_reg(addr, temp & ~(mask));
+    return 0;
+}
+
+static int spi_connection_test(void) {
+    // Test SPI connetion by reading version number
+    uint8_t temp = 0U;
+    spi_read_reg(0x37, &temp);
+
+    /* From datasheet:  MFRC522 version 1.0 software version is: 91h.
+                        MFRC522 version 2.0 software version is: 92h.
+                        */
+    if ((temp & 0xF0) != 0x90) return -1;
+
+    return 0;
+}
+
+static int rfid_self_test(void) {
+    // perform mfrc522 self test
+    return -1;
+}
+
+static int spi_config(void) {
 
     spi_bus_config_t bus_config = {
         .mosi_io_num = RFID_PIN_MOSI,
@@ -56,8 +147,7 @@ static int rfid_set_config(void){
         .quadhd_io_num = -1,
         .max_transfer_sz = SPI_BUF_SIZE,
     };
-    esp_err_t ret = spi_bus_initialize(RFID_SPI_HOST, &bus_config, SPI_DMA_CH_AUTO);
-    ESP_ERROR_CHECK(ret);
+    ESP_ERROR_CHECK(spi_bus_initialize(RFID_SPI_HOST, &bus_config, SPI_DMA_CH_AUTO));
 
     spi_device_interface_config_t dev_cfg = {
         .clock_speed_hz = SPI_CLOCK_HZ,
@@ -65,18 +155,76 @@ static int rfid_set_config(void){
         .spics_io_num   = RFID_PIN_CS,
         .queue_size     = 1,
     };
-    ret = spi_bus_add_device(RFID_SPI_HOST, &dev_cfg, &spi_handle);
-    ESP_ERROR_CHECK(ret);
+    ESP_ERROR_CHECK(spi_bus_add_device(RFID_SPI_HOST, &dev_cfg, &spi_handle));
+
+    if (spi_connection_test() != 0) {
+        return -1;
+    }
+
     return 0;
 }
 
+static void spi_deconfig(void) {
+    spi_bus_remove_device(spi_handle);
+    spi_bus_free(RFID_SPI_HOST);
+}
+
+// This function configures the registers to communicate with ISO-14443 Type A devices 
+int rfid_reg_config(void) {
+
+    // Reset device
+    spi_set_bitmask(0x01, 0x0F);
+
+    // Poll the ready bit
+    uint8_t ret_data = 0;
+    for (int timeout = 1000; ; --i) {
+        if (timeout < 0) return -1;
+
+        vTaskDelay(1);
+
+        if (spi_read_reg(0x01, &ret_data) != 0) return -1;
+
+        if (ret_data & 0x10) {
+            break;
+        }
+    }
+
+    // Register reset values are assumed after this point    
+
+    // Set 100% ASK
+    if (spi_write_reg(0x15, 0x40) != 0) return -1;
+    
+    // Set CRC mode according to ISO 14443-A requirement
+    if (spi_write_reg(0x11, 0x3D) != 0) return -1;
+
+    // Antenna on
+    if (spi_write_reg(0x14, 0x83) != 0) return -1;
+    
+    return 0;
+}
+
+int rfid_trancieve_routine(void){
+    return -1;
+}
+
 void rfid_task(void *arg) {
-    if (rfid_set_config() != 0) {
+    if (spi_config() != 0) {
         vTaskDelete(NULL);
         return;
-    } 
+    }
+
+    if (rfid_reg_config() != 0) {
+        spi_deconfig();
+        vTaskDelete(NULL);
+        return;
+    }
 
     rfid_input_t *args = (rfid_input_t *)arg;
+    if (!args->queue) {
+        spi_deconfig();
+        vTaskDelete(NULL);
+        return;
+    }
 
     for ( ;; ) {
         // poll for new input data

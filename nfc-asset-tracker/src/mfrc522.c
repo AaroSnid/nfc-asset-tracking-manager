@@ -25,9 +25,9 @@ typedef struct {
     char *name;
 } rfid_data_t;
 
+// This task is the only one reading from spi
 static spi_device_handle_t spi_handle;
 
-// This task is the only one reading from spi
 uint8_t tx_buf[SPI_MAX_LEN];
 uint8_t rx_buf[SPI_MAX_LEN];
 
@@ -203,8 +203,87 @@ int rfid_reg_config(void) {
     return 0;
 }
 
+int rfid_mfrc_error_check(void) {
+    uint8_t control_reg, error_reg;
+    spi_read_reg(0x0C, &control_reg);
+    spi_read_reg(0x06, &error_reg);
+
+    if (control_reg & 0x07) {
+        // Invalid bit error
+        return -(control_reg & 0x07);
+    }
+
+    if (error_reg & 0x13) {
+        // Misc error
+        return -(error_reg & 0x13);
+    }
+
+    return 0;
+}
+
 int rfid_trancieve_routine(void){
     return -1;
+}
+
+int rfid_send_command_reqa(void) {
+    spi_write_reg(0x0D, 0x07);  // Set bit framing reg to read 7 bits
+    spi_write_reg(0x09, 0x26);  // Send REQA command into transcieve buffer
+
+    spi_write_reg(0x01, 0x0C);      // Send the command to trancieve
+    spi_set_bitmask(0x0D, 0x80);    // Just kidding, now we actually start transcieving
+
+    if (rfid_mfrc_error_check() != 0) {
+        return -1;
+    }
+
+    uint8_t num_bytes;
+    spi_read_reg(0x0A, &num_bytes);
+
+    if (num_bytes != 2) {
+        return -1;
+    }
+
+    spi_read_multi(0x09, 2U);
+    
+    if ((rx_buf[1] != 0x04) || (rx_buf[2] != 0x00)) {
+        return -1;
+    }
+    
+    return 0;
+}
+
+int rfid_send_command_anticollision(uint64_t *uid) {
+    if (uid == NULL) return -1;
+
+    spi_write_reg(0x0D, 0x00);  // Indicate last part of transceive is 8 bits
+
+    // Send ANTICOLLISION command into transcieve buffer
+    spi_write_reg(0x09, 0x93);  
+    spi_write_reg(0x09, 0x20);
+
+    spi_write_reg(0x01, 0x0C);      // Send the command to trancieve
+    spi_set_bitmask(0x0D, 0x80);    // Just kidding, now we actually start transcieving
+
+    if (rfid_mfrc_error_check() != 0) {
+        return -1;
+    }
+
+    uint8_t num_bytes;
+    spi_read_reg(0x0A, &num_bytes);
+
+    if (num_bytes != 4) {
+        return -1;
+    }
+
+    // TODO: Calculate checksum to validate
+    // Does this work will all types of RFID cards?
+
+    for (int i = 0; i < 4, ++i) {
+        *uid << 8;
+        *uid |= rx_buf[i + 1];
+    }
+
+    return 0;
 }
 
 void rfid_task(void *arg) {

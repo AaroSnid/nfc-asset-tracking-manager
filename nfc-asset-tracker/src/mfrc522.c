@@ -14,70 +14,15 @@
 
 #define SPI_CLOCK_HZ    1000000     // Up to 10MHz is supported
 #define SPI_BUF_SIZE    32
-#define SPI_MAX_LEN     64
-
-typedef struct {
-    QueueHandle_t queue;
-} rfid_input_t;
-
-typedef struct {
-    uint64_t uuid;
-    char *name;
-} rfid_data_t;
 
 // This task is the only one reading from spi
 static spi_device_handle_t spi_handle;
-
-uint8_t tx_buf[SPI_MAX_LEN];
-uint8_t rx_buf[SPI_MAX_LEN];
-
-static int spi_write_multi(uint8_t addr, uint8_t *buf, uint8_t num_bytes) {
-    if (!buf) return -1;
-    if (num_bytes > SPI_MAX_LEN) return -2;
-
-    tx_buf[0] = ((addr & 0x3F) << 1U);
-
-    for (int i = 0; i < num_bytes; ++i) {
-        tx_buf[i + 1] = buf[i];
-    }
-
-    spi_transaction_t spi_package = {
-        .length    = (num_bytes + 1) * 8,
-        .tx_buffer = tx_buf,
-        .rx_buffer = rx_buf,
-    };
-
-    ESP_ERROR_CHECK(spi_device_polling_transmit(spi_handle, &spi_package));
-    return 0;
-}
-
-static int spi_read_multi(uint8_t addr, uint8_t num_bytes) {
-    if (!buf) return -1;
-    if (num_bytes > SPI_MAX_LEN) return -2;
-
-    tx_buf[0] = (1U << 7) | ((addr & 0x3F) << 1U);
-
-    rx_buf[0] = 0U;
-    for (int i = 1; i < num_bytes; ++i) {
-        rx_buf[i] = 0U;
-        tx_buf[i] = 0U;
-    }
-
-    spi_transaction_t spi_package = {
-        .length    = (num_bytes + 1) * 8,
-        .tx_buffer = tx_buf,
-        .rx_buffer = rx_buf,
-    };
-
-    ESP_ERROR_CHECK(spi_device_polling_transmit(spi_handle, &spi_package));
-    return 0;
-}
 
 static int spi_read_reg(uint8_t addr, uint8_t *data) {
     if (!data) return -1;
 
     uint8_t reg_tx_buf[2] = {(1U << 7) | ((addr & 0x3F) << 1U), 0U};
-    uint8_t reg_rx_buf[2] = 0;
+    uint8_t reg_rx_buf[2] = {0};
 
     spi_transaction_t spi_package = {
         .length    = 2 * 8,
@@ -93,7 +38,7 @@ static int spi_read_reg(uint8_t addr, uint8_t *data) {
 static int spi_write_reg(uint8_t addr, uint8_t data) {
 
     uint8_t reg_tx_buf[2] = {((addr & 0x3F) << 1U), data};
-    uint8_t reg_rx_buf[2] = 0;
+    uint8_t reg_rx_buf[2] = {0};
 
     spi_transaction_t spi_package = {
         .length    = 2 * 8,
@@ -173,23 +118,29 @@ static void spi_deconfig(void) {
 int rfid_reg_config(void) {
 
     // Reset device
-    spi_set_bitmask(0x01, 0x0F);
+    spi_write_reg(0x01, 0x0F);
 
     // Poll the ready bit
     uint8_t ret_data = 0;
-    for (int timeout = 1000; ; --i) {
+    for (int timeout = 50; ; --timeout) {
         if (timeout < 0) return -1;
 
-        vTaskDelay(1);
+        vTaskDelay(pdMS_TO_TICKS(10));
 
         if (spi_read_reg(0x01, &ret_data) != 0) return -1;
 
-        if (ret_data & 0x10) {
+        if ((ret_data & 0x10) == 0) {
             break;
         }
     }
 
-    // Register reset values are assumed after this point    
+    // Register reset values are assumed after this point 
+    
+    // Set end of transmission timer
+    spi_write_reg(0x2A, 0x80);
+    spi_write_reg(0x2B, 0xA9);
+    spi_write_reg(0x2C, 0x03);
+    spi_write_reg(0x2D, 0xE8);
 
     // Set 100% ASK
     if (spi_write_reg(0x15, 0x40) != 0) return -1;
@@ -221,66 +172,65 @@ int rfid_mfrc_error_check(void) {
     return 0;
 }
 
-int rfid_trancieve_routine(void){
-    return -1;
+int rfid_transceive(uint8_t *tx, int tx_len, uint8_t last_bits, uint8_t *rx, int rx_max){
+
+    spi_write_reg(0x01, 0x00);          // Set idle
+    spi_write_reg(0x04, 0x7F);          // Clear IRQ flags
+    spi_write_reg(0x0A, 0x80);          // Flush FIFO
+
+    // Write transceive command to FIFO
+    for (int i = 0; i < tx_len; ++i) {
+        spi_write_reg(0x09, tx[i]);
+    }
+
+    spi_write_reg(0x0D, last_bits);
+    spi_write_reg(0x01, 0x0C);          // Transceive command
+    spi_set_bitmask(0x0D, 0x80);        // StartSend command
+
+    uint8_t irq = 0;
+    for (int timeout = 50; timeout > 0; --timeout) {
+        vTaskDelay(pdMS_TO_TICKS(1));
+        spi_read_reg(0x04, &irq);       // Wait for end of received data detected
+        if ((irq & 0x21) != 0) break;
+    }
+    
+    spi_reset_bitmask(0x0D, 0x80);      // Stop transceive
+    if (!(irq & 0x20)) return -1;       // no reply
+
+    if (rfid_mfrc_error_check() != 0) return -1;
+
+    uint8_t num_bytes = 0;
+    spi_read_reg(0x0A, &num_bytes);
+    if (num_bytes > rx_max) return -1;
+
+    for (int i = 0; i < num_bytes; ++i) {
+        spi_read_reg(0x09, &rx[i]);
+    }
+
+    return num_bytes;
 }
 
 int rfid_send_command_reqa(void) {
-    spi_write_reg(0x0D, 0x07);  // Set bit framing reg to read 7 bits
-    spi_write_reg(0x09, 0x26);  // Send REQA command into transcieve buffer
-
-    spi_write_reg(0x01, 0x0C);      // Send the command to trancieve
-    spi_set_bitmask(0x0D, 0x80);    // Just kidding, now we actually start transcieving
-
-    if (rfid_mfrc_error_check() != 0) {
-        return -1;
-    }
-
-    uint8_t num_bytes;
-    spi_read_reg(0x0A, &num_bytes);
-
-    if (num_bytes != 2) {
-        return -1;
-    }
-
-    spi_read_multi(0x09, 2U);
-    
-    if ((rx_buf[1] != 0x04) || (rx_buf[2] != 0x00)) {
-        return -1;
-    }
-    
-    return 0;
+    uint8_t cmd = 0x26;
+    uint8_t atqa[2];
+    return (rfid_transceive(&cmd, 1, 7, atqa, 2) == 2) ? 0 : -1;
 }
 
 int rfid_send_command_anticollision(uint64_t *uid) {
     if (uid == NULL) return -1;
 
-    spi_write_reg(0x0D, 0x00);  // Indicate last part of transceive is 8 bits
-
-    // Send ANTICOLLISION command into transcieve buffer
-    spi_write_reg(0x09, 0x93);  
-    spi_write_reg(0x09, 0x20);
-
-    spi_write_reg(0x01, 0x0C);      // Send the command to trancieve
-    spi_set_bitmask(0x0D, 0x80);    // Just kidding, now we actually start transcieving
-
-    if (rfid_mfrc_error_check() != 0) {
-        return -1;
-    }
-
-    uint8_t num_bytes;
-    spi_read_reg(0x0A, &num_bytes);
-
-    if (num_bytes != 4) {
-        return -1;
-    }
-
     // TODO: Calculate checksum to validate
     // Does this work will all types of RFID cards?
+    uint8_t cmd[2] = {0x93, 0x20};
+    uint8_t ret_buf[5];
+    if (rfid_transceive(cmd, 2, 0, ret_buf, 5) != 5) return -1;
 
-    for (int i = 0; i < 4, ++i) {
-        *uid << 8;
-        *uid |= rx_buf[i + 1];
+    // Calculate checksum for 4 bytes
+    if ((ret_buf[0] ^ ret_buf[1] ^ ret_buf[2] ^ ret_buf[3]) != ret_buf[4]) return -1;
+
+    *uid = 0;
+    for (int i = 0; i < 4; ++i) {
+        *uid = (*uid << 8) | ret_buf[i];
     }
 
     return 0;
@@ -306,35 +256,26 @@ void rfid_task(void *arg) {
     }
 
     for ( ;; ) {
+
+        vTaskDelay(pdMS_TO_TICKS(200));
+
+        rfid_data_t new_data = {0};
+
         // poll for new input data
+        if (rfid_send_command_reqa() != 0) {
+            continue;
+        }
 
-        // if new data = true
-
-        // Extract UUID
+        // Extract UID
+        if (rfid_send_command_anticollision(&(new_data.uid)) != 0) {
+            continue;
+        }
 
         // Extract Name if present
 
         // Add new data to shared queue
-
-        vTaskDelay(1000);
+        if (xQueueSend(args->queue, &new_data, pdMS_TO_TICKS(10)) != pdPASS) {
+            // queue is full
+        }
     }
 }
-
-/*
-Example spi:
-    uint8_t tx_buf[SPI_BUF_SIZE] = {
-        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
-        0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF,
-    };
-    uint8_t rx_buf[SPI_BUF_SIZE];
-
-    memset(rx_buf, 0, sizeof(rx_buf));
-
-    spi_transaction_t trans = {
-        .length    = sizeof(tx_buf) * 8,    // Unit is bits
-        .tx_buffer = tx_buf,
-        .rx_buffer = rx_buf,
-    };
-
-    ESP_ERROR_CHECK(spi_device_polling_transmit(dev_handle, &trans));
-*/

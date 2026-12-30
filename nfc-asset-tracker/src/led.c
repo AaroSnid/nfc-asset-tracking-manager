@@ -4,6 +4,7 @@
 #include "stdbool.h"
 #include "driver/ledc.h"
 #include "freertos/semphr.h"
+#include "soc/ledc_struct.h"
  
 #include "led.h"
 
@@ -90,11 +91,9 @@ static int led_pattern_step(led_pattern_t pattern, bool *bright) {
         case LED_PATTERN_FLASHING:
             return led_set_duty(target);
         case LED_PATTERN_PULSING:
-            vTaskDelay(10); /* Removing this delay causes the ESP32 to crash with message "Guru Meditation Error: Core  0 panic'ed (Interrupt wdt timeout on CPU0)."
-                            Using a delay as low as "1" will prevent the crash, but not "0" 
-                            */
-            // printf("Fading to:%lu\n", target);   // This line would also independently fix it
-            // __asm__ __volatile__("nop");         // This line does not fix it
+            // Fix for board reset issue from v6.1.1 code (this project currently runs 6.0.1)
+            while (LEDC.channel_group[LEDC_LOW_SPEED_MODE].channel[LEDC_CHANNEL_0].conf1.duty_start) vTaskDelay(1);
+
             ledc_set_fade_with_time(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, target, LED_PULSE_HALF_PERIOD_MS);
             ledc_fade_start(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, LEDC_FADE_NO_WAIT); // LEDC_FADE_NO_WAIT since task must not block
             return 0;

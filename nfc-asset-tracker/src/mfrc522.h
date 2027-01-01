@@ -9,8 +9,8 @@
 extern "C" {
 #endif
 
-#define RFID_TASK_SIZE       0
-#define RFID_TASK_PRIORITY   0 
+#define RFID_TASK_SIZE      4096
+#define RFID_TASK_PRIORITY  5
 
 typedef struct {
     QueueHandle_t queue;

@@ -11,8 +11,6 @@
 
 #define LED_GPIO            GPIO_NUM_2
 
-#define RFID_TASK_SIZE      4096
-#define RFID_TASK_PRIORITY  5
 #define RFID_QUEUE_LENGTH   4
 
 void app_main() {

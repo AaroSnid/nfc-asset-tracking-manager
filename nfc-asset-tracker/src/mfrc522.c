@@ -4,13 +4,13 @@
 #include "freertos/queue.h"
 #include "driver/gpio.h"
 
-#define RFID_PIN_CS     GPIO_NUM_15
-#define RFID_PIN_MISO   GPIO_NUM_12
-#define RFID_PIN_MOSI   GPIO_NUM_13
-#define RFID_PIN_SCLK   GPIO_NUM_14
+#define RFID_PIN_CS     GPIO_NUM_5
+#define RFID_PIN_MISO   GPIO_NUM_19
+#define RFID_PIN_MOSI   GPIO_NUM_23
+#define RFID_PIN_SCLK   GPIO_NUM_18
 #define RFID_PIN_IRQ    0
 #define RFID_PIN_RST    0
-#define RFID_SPI_HOST   SPI2_HOST
+#define RFID_SPI_HOST   SPI3_HOST
 
 #define SPI_CLOCK_HZ    1000000     // Up to 10MHz is supported
 #define SPI_BUF_SIZE    32
